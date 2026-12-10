@@ -1,7 +1,7 @@
 
 const readline = require("node:readline/promises");
 const { stdin: input, stdout: output } = require("node:process");
-
+const bruteForce = require("../algorithms/bruteForce");
 const greedy = require("../algorithms/greedy");
 const knapsack = require("../algorithms/knapsack");
 
@@ -45,13 +45,17 @@ async function main() {
         });
     }
 
-    // Run Greedy algorithm
-    const greedyResult = greedy(campaigns, budget);
-
-    // Run Dynamic Programming algorithm
-    const dpResult = knapsack(campaigns, budget);
+   const bruteResult = bruteForce(campaigns, budget);
+const greedyResult = greedy(campaigns, budget);
+const dpResult = knapsack(campaigns, budget);
 
     // Display results
+    console.log("\n========== BRUTE FORCE RESULT ==========");
+console.log("Selected Campaigns:", bruteResult.selectedCampaigns);
+console.log("Total Cost:", bruteResult.totalCost);
+console.log("Total Revenue:", bruteResult.totalRevenue);
+console.log("Unused Budget:", bruteResult.unusedBudget);
+
     console.log("\n========== GREEDY RESULT ==========");
     console.log("Selected Campaigns:", greedyResult.selectedCampaigns);
     console.log("Total Cost:", greedyResult.totalCost);
@@ -65,10 +69,9 @@ async function main() {
     console.log("Unused Budget:", dpResult.unusedBudget);
 
     console.log("\n========== COMPARISON ==========");
-    console.log(
-        "Revenue Difference:",
-        dpResult.totalRevenue - greedyResult.totalRevenue
-    );
+console.log("Brute Force Revenue:", bruteResult.totalRevenue);
+console.log("Greedy Revenue:", greedyResult.totalRevenue);
+console.log("DP Revenue:", dpResult.totalRevenue);
 
     rl.close();
 }
