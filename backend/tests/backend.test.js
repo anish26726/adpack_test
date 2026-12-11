@@ -3,8 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const { createApp } = require('../app');
+const { loadLocalEnv } = require('../server');
 const {
   runGreedy,
   runKnapsackDP,
@@ -13,9 +17,15 @@ const {
 } = require('../services/algorithmRunner');
 const {
   ValidationError,
+  DEFAULT_MAX_BUDGET,
+  DEFAULT_MAX_DP_CELLS,
   DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS,
 } = require('../services/validation');
-const { BENCHMARK_LIMITS, generateCampaignDataset } = require('../benchmarks/benchmark');
+const {
+  BENCHMARK_LIMITS,
+  generateCampaignDataset,
+  benchmarkScenario,
+} = require('../benchmarks/benchmark');
 
 async function startTestServer(options = {}) {
   const app = createApp(options);
@@ -401,5 +411,197 @@ test('12. POST /api/benchmark runs reproducible controlled benchmarks and enforc
     assert.equal(badData.error.code, 'VALIDATION_ERROR');
   } finally {
     await srv.close();
+  }
+});
+
+test('13. Oversized >1mb JSON payload returns HTTP 413 PAYLOAD_TOO_LARGE', async () => {
+  const srv = await startTestServer();
+  try {
+    const oversizedBody = JSON.stringify({
+      budget: 10,
+      campaigns: [{ id: 'A', name: 'x'.repeat(1_200_000), cost: 5, revenue: 10 }],
+    });
+
+    const res = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: oversizedBody,
+    });
+    const data = await res.json();
+
+    assert.equal(res.status, 413);
+    assert.equal(data.error.code, 'PAYLOAD_TOO_LARGE');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('14. POST /api/benchmark supports empty body defaults and rejects non-JSON Content-Type', async () => {
+  const srv = await startTestServer();
+  try {
+    const emptyRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+    });
+    const emptyData = await emptyRes.json();
+    assert.equal(emptyRes.status, 200);
+    assert.equal(emptyData.metadata.seed, 20261211);
+    assert.equal(emptyData.comparisons.length, 9);
+
+    const nonJsonRes = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'not json',
+    });
+    const nonJsonData = await nonJsonRes.json();
+    assert.equal(nonJsonRes.status, 415);
+    assert.equal(nonJsonData.error.code, 'UNSUPPORTED_MEDIA_TYPE');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('15. POST /api/benchmark rejects excessive total workload before running algorithms', async () => {
+  const srv = await startTestServer();
+  try {
+    const startNs = process.hrtime.bigint();
+    const res = await fetch(`${srv.baseUrl}/api/benchmark`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        warmupRuns: 10,
+        repetitions: 30,
+        campaignCounts: [100, 100, 100, 100],
+        scalingBudget: 20_000,
+        budgetScalingCampaignCount: 100,
+        budgetScalingBudgets: [20_000, 20_000, 20_000, 20_000],
+      }),
+    });
+    const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+    const data = await res.json();
+
+    assert.equal(res.status, 400);
+    assert.equal(data.error.code, 'VALIDATION_ERROR');
+    assert.match(data.error.message, /Total benchmark workload/i);
+    assert.ok(elapsedMs < 200, `Expected immediate pre-execution rejection, took ${elapsedMs}ms`);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('16. Benchmark scenario timing excludes wrapper overhead and preserves deterministic metrics', () => {
+  const campaigns = [
+    { id: 'A', name: 'Campaign A', cost: 6, revenue: 10 },
+    { id: 'B', name: 'Campaign B', cost: 5, revenue: 6 },
+    { id: 'C', name: 'Campaign C', cost: 5, revenue: 6 },
+  ];
+
+  const outcome = benchmarkScenario({
+    scenarioId: 'algo-only-check',
+    category: 'unit',
+    label: 'Example 2',
+    budget: 10,
+    campaigns,
+    warmupRuns: 1,
+    repetitions: 3,
+  });
+
+  assert.equal(outcome.comparison.greedyRevenue, 10);
+  assert.equal(outcome.comparison.dpRevenue, 12);
+  assert.equal(outcome.comparison.bruteForceRevenue, 12);
+  assert.ok(outcome.comparison.greedyTimeMs >= 0);
+  assert.ok(outcome.comparison.dpTimeMs >= 0);
+  assert.ok(outcome.comparison.bruteForceTimeMs >= 0);
+});
+
+test('17. Boundary checks: DP cell/budget limits, Brute Force n=20, zero-revenue, and exhaustive verification', async () => {
+  assert.equal(DEFAULT_MAX_DP_CELLS, 6_000_000);
+  assert.equal(runKnapsackDP(DEFAULT_MAX_BUDGET, []).totalRevenue, 0);
+  assert.throws(() => runKnapsackDP(DEFAULT_MAX_BUDGET + 1, []), ValidationError);
+
+  // Exact cell boundary: (2 + 1) * (9 + 1) = 30
+  assert.equal(
+    runKnapsackDP(9, [{ id: 'A', cost: 1, revenue: 2 }, { id: 'B', cost: 1, revenue: 3 }], { maxCells: 30 }).totalRevenue,
+    5
+  );
+  assert.throws(
+    () => runKnapsackDP(10, [{ id: 'A', cost: 1, revenue: 2 }, { id: 'B', cost: 1, revenue: 3 }], { maxCells: 30 }),
+    ValidationError
+  );
+
+  // Exact Brute Force n=20 boundary in API
+  const campaigns20 = Array.from({ length: DEFAULT_MAX_BRUTE_FORCE_CAMPAIGNS }, (_, i) => ({
+    id: `C${i + 1}`,
+    cost: 2,
+    revenue: 3,
+  }));
+  const srv = await startTestServer();
+  try {
+    const res20 = await fetch(`${srv.baseUrl}/api/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ budget: 10, campaigns: campaigns20 }),
+    });
+    const data20 = await res20.json();
+    assert.equal(res20.status, 200);
+    assert.equal(data20.bruteForceAvailable, true);
+    assert.equal(data20.bruteForce.totalRevenue, 15);
+    assert.equal(data20.dp.totalRevenue, 15);
+  } finally {
+    await srv.close();
+  }
+
+  // Independent exhaustive 2^n verification across small deterministic edge cases
+  const exhaustiveOptimal = (budget, items) => {
+    let best = 0;
+    for (let mask = 0; mask < 1 << items.length; mask++) {
+      let c = 0;
+      let r = 0;
+      for (let i = 0; i < items.length; i++) {
+        if (mask & (1 << i)) {
+          c += items[i].cost;
+          r += items[i].revenue;
+        }
+      }
+      if (c <= budget && r > best) best = r;
+    }
+    return best;
+  };
+
+  const deterministicCases = [
+    { budget: 5, campaigns: [{ id: 'Z', cost: 2, revenue: 0 }, { id: 'P', cost: 3, revenue: 4 }] },
+    { budget: 7, campaigns: [{ id: 'A', cost: 3, revenue: 5 }, { id: 'B', cost: 4, revenue: 6 }] },
+    { budget: 10, campaigns: [{ id: 'A', cost: 6, revenue: 10 }, { id: 'B', cost: 5, revenue: 6 }, { id: 'C', cost: 5, revenue: 6 }] },
+    { budget: 3, campaigns: [{ id: 'BIG', cost: 5, revenue: 20 }] },
+  ];
+
+  for (const tc of deterministicCases) {
+    const out = runAllOptimizations(tc.budget, tc.campaigns);
+    const expected = exhaustiveOptimal(tc.budget, tc.campaigns);
+    assert.equal(out.dp.totalRevenue, expected);
+    assert.equal(out.bruteForce.totalRevenue, expected);
+    assert.ok(out.greedy.totalCost <= tc.budget);
+  }
+});
+
+test('18. loadLocalEnv loads missing keys from .env without overriding existing env vars', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adpack-env-'));
+  const envFile = path.join(tmpDir, '.env');
+  fs.writeFileSync(envFile, 'ADPACK_TEST_NEW=from_file\nADPACK_TEST_EXISTING=from_file\n', 'utf8');
+
+  const prevExisting = process.env.ADPACK_TEST_EXISTING;
+  const prevNew = process.env.ADPACK_TEST_NEW;
+  process.env.ADPACK_TEST_EXISTING = 'from_host';
+  delete process.env.ADPACK_TEST_NEW;
+
+  try {
+    loadLocalEnv(envFile);
+    assert.equal(process.env.ADPACK_TEST_NEW, 'from_file');
+    assert.equal(process.env.ADPACK_TEST_EXISTING, 'from_host');
+  } finally {
+    if (prevExisting === undefined) delete process.env.ADPACK_TEST_EXISTING;
+    else process.env.ADPACK_TEST_EXISTING = prevExisting;
+    if (prevNew === undefined) delete process.env.ADPACK_TEST_NEW;
+    else process.env.ADPACK_TEST_NEW = prevNew;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

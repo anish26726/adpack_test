@@ -16,14 +16,14 @@ npm install
 ```
 
 ### Environment Variables
-Copy `.env.example` to `.env` (or export variables in your hosting environment):
+Copy `.env.example` to `.env` (loaded automatically on startup by `server.js` without overriding variables already set by your shell or hosting platform):
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PORT` | `5000` | HTTP port Express listens on |
 | `FRONTEND_ORIGIN` | `*` (if unset) | Comma-separated allowed frontend origin(s) for CORS (e.g. `http://localhost:5173` or deployed URL) |
 
-> `CORS_ORIGIN` is also accepted as a fallback if `FRONTEND_ORIGIN` is not set.
+> `CORS_ORIGIN` is also accepted as a fallback if `FRONTEND_ORIGIN` is not set. Always set `FRONTEND_ORIGIN` explicitly in production.
 
 ### Run Server
 ```bash
@@ -144,7 +144,7 @@ When `campaigns.length > 20`:
 ---
 
 ### `POST /api/benchmark`
-Runs controlled, seeded (`mulberry32`) benchmarks across campaign-count scaling, budget scaling, and Assignment Example 2. Optional JSON overrides:
+Runs controlled, seeded (`mulberry32`) benchmarks across campaign-count scaling, budget scaling, and Assignment Example 2 using algorithm-only timing (`process.hrtime.bigint()` excluding validation, cloning, hydration, and verification). Supports an empty request body for default configuration or an `application/json` body with optional overrides:
 - `seed` (integer)
 - `warmupRuns` (`0..20`)
 - `repetitions` (`1..50`)
@@ -153,7 +153,7 @@ Runs controlled, seeded (`mulberry32`) benchmarks across campaign-count scaling,
 - `budgetScalingCampaignCount` (`1..100`)
 - `budgetScalingBudgets` (array of integers `1..50000`)
 
-Brute Force is executed only on benchmark scenarios with `n <= 15` and skipped safely on larger datasets.
+Requests are rejected with `400` if total DP workload exceeds `50,000,000` cell evaluations across all scenarios and runs (`maxTotalWorkCells`). Brute Force is executed only on benchmark scenarios with `n <= 15` and skipped safely on larger datasets.
 
 ---
 
@@ -162,8 +162,10 @@ Brute Force is executed only on benchmark scenarios with `n <= 15` and skipped s
 | Status | `error.code` | Cause |
 | :--- | :--- | :--- |
 | `400` | `INVALID_JSON` | Malformed JSON request body |
-| `400` | `VALIDATION_ERROR` | Missing fields, non-integer/negative values, duplicate IDs, DP memory limits, or invalid benchmark parameters |
+| `400` | `VALIDATION_ERROR` | Missing fields, non-integer/negative values, duplicate IDs, DP memory limits, or excessive benchmark workload |
 | `404` | `NOT_FOUND` | Unknown endpoint |
+| `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds the `1mb` JSON limit |
+| `415` | `UNSUPPORTED_MEDIA_TYPE` | Non-JSON `Content-Type` sent to `/api/benchmark` |
 | `500` | `INTERNAL_ERROR` | Unexpected server error |
 
 Example (`400 Bad Request`):
@@ -181,7 +183,7 @@ Example (`400 Bad Request`):
 ## 3. Algorithm Limitations & Safety Bounds
 
 - **Brute Force ($O(2^n)$ time):** Exponential in campaign count; capped at `20` campaigns in `/api/optimize` and `15` campaigns in multi-repetition `/api/benchmark` runs.
-- **0/1 Knapsack DP ($O(n \times W)$ time & space):** Pseudo-polynomial in integer budget $W$; bounded by `DEFAULT_MAX_BUDGET = 1,000,000` and `DEFAULT_MAX_DP_CELLS = 10,000,000` to prevent excessive memory allocation in `algorithms/knapsack.js`.
+- **0/1 Knapsack DP ($O(n \times W)$ time & space):** Pseudo-polynomial in integer budget $W$; bounded by `DEFAULT_MAX_BUDGET = 1,000,000` and `DEFAULT_MAX_DP_CELLS = 6,000,000` to keep single-request V8 heap allocations safe on constrained hosts. Because Node.js runs synchronous JS on a single event loop thread, concurrent `/api/optimize` DP calls execute sequentially rather than allocating DP tables in parallel.
 - **Greedy ($O(n \log n)$ time):** Fast ratio heuristic; not guaranteed optimal when campaigns are indivisible.
 - **Expected Revenue Disclaimer:** Returned revenue values are pre-campaign estimates, not guaranteed profit.
 

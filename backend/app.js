@@ -75,6 +75,15 @@ function createApp(options = {}) {
   });
 
   app.use((err, _req, res, _next) => {
+    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+      return res.status(413).json({
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Request body exceeds the 1mb size limit.',
+        },
+      });
+    }
+
     if (err && err.type === 'entity.parse.failed') {
       return res.status(400).json({
         error: {

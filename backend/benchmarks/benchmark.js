@@ -25,6 +25,8 @@ const BENCHMARK_LIMITS = {
   maxRepetitions: 50,
   // Brute Force runs O(2^n) per repetition; cap multi-repetition benchmarks at 15.
   maxBruteForceCampaigns: 15,
+  // Cap aggregate DP cell evaluations across all scenarios * (warmupRuns + repetitions).
+  maxTotalWorkCells: 50_000_000,
 };
 
 function createSeededRng(seed) {
@@ -162,15 +164,26 @@ function validateBenchmarkConfig(rawConfig = {}) {
     );
   }
 
+  let totalDpCellsPerRun = (3 + 1) * (10 + 1); // Assignment Example 2
   for (const count of config.campaignCounts) {
     validateDpResourceLimits(count, config.scalingBudget, {
       maxBudget: BENCHMARK_LIMITS.maxBudget,
     });
+    totalDpCellsPerRun += (count + 1) * (config.scalingBudget + 1);
   }
   for (const budget of config.budgetScalingBudgets) {
     validateDpResourceLimits(config.budgetScalingCampaignCount, budget, {
       maxBudget: BENCHMARK_LIMITS.maxBudget,
     });
+    totalDpCellsPerRun += (config.budgetScalingCampaignCount + 1) * (budget + 1);
+  }
+
+  const runsPerScenario = config.warmupRuns + config.repetitions;
+  const totalWorkCells = totalDpCellsPerRun * runsPerScenario;
+  if (totalWorkCells > BENCHMARK_LIMITS.maxTotalWorkCells) {
+    throw new ValidationError(
+      `Total benchmark workload (${totalWorkCells} DP cell evaluations across ${totalScenarios} scenarios and ${runsPerScenario} runs each) exceeds the safety limit of ${BENCHMARK_LIMITS.maxTotalWorkCells}.`
+    );
   }
 
   return config;
@@ -236,20 +249,17 @@ function benchmarkScenario({
   let bruteResult = null;
 
   for (let r = 0; r < repetitions; r++) {
-    const gStart = process.hrtime.bigint();
     greedyResult = runGreedy(budget, campaigns);
-    greedyTimes.push(Number(process.hrtime.bigint() - gStart) / 1e6);
+    greedyTimes.push(greedyResult.executionTimeMs);
 
-    const dStart = process.hrtime.bigint();
     dpResult = runKnapsackDP(budget, campaigns);
-    dpTimes.push(Number(process.hrtime.bigint() - dStart) / 1e6);
+    dpTimes.push(dpResult.executionTimeMs);
 
     if (runBrute) {
-      const bStart = process.hrtime.bigint();
       bruteResult = runBruteForce(budget, campaigns, {
         maxCampaigns: BENCHMARK_LIMITS.maxBruteForceCampaigns,
       });
-      bruteTimes.push(Number(process.hrtime.bigint() - bStart) / 1e6);
+      bruteTimes.push(bruteResult.executionTimeMs);
     }
   }
 
