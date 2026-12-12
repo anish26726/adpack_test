@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+.vite/
+dist/
+.env
+
+frontend/.vite/
+frontend/node_modules/
+frontend/dist/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Logs and temporary files
+npm-debug.log*
+*.log
+*.tmp
+
+# Coverage
+coverage/
+.nyc_output/
+*.lcov
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
